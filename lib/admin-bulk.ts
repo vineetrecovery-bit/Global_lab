@@ -8,6 +8,7 @@ export type BulkDocument = {
   CERTIFICATE_NO?: unknown
   $revision?: string
   $imageUrl?: string
+  photo_link?: unknown
 }
 
 export type BulkProgress = { done: number; total: number }
@@ -65,6 +66,49 @@ export async function bulkFixCertificateQrs(
       else summary.fixed.push(certificateNo)
     } catch (error) {
       summary.failed.push({ certificateNo, message: error instanceof Error ? error.message : 'Fix failed' })
+    }
+    onProgress?.({ done: index + 1, total: eligible.length })
+  }
+  return summary
+}
+
+// ---- Upload photos from links ----
+
+export type BulkPhotoRequest = (docId: string) => Promise<{ status: 'uploaded' | 'has_photo' | 'no_link' }>
+
+export type BulkPhotoSummary = {
+  uploaded: string[]
+  hasPhoto: string[]
+  noLink: string[]
+  failed: { certificateNo: string; message: string }[]
+}
+
+// Attaches the linked photo to every selected row that has a link and no photo.
+export async function bulkUploadPhotos(
+  documents: BulkDocument[],
+  upload: BulkPhotoRequest,
+  { signal, onProgress }: BulkOptions = {}
+): Promise<BulkPhotoSummary> {
+  const summary: BulkPhotoSummary = { uploaded: [], hasPhoto: [], noLink: [], failed: [] }
+  const labelOf = (doc: BulkDocument) => certificateNoOf(doc) || `row ${doc.$id}`
+  const eligible = documents.filter((doc) => {
+    if (doc.$imageUrl) summary.hasPhoto.push(labelOf(doc))
+    else if (!String(doc.photo_link ?? '').trim()) summary.noLink.push(labelOf(doc))
+    else return true
+    return false
+  })
+
+  onProgress?.({ done: 0, total: eligible.length })
+  for (let index = 0; index < eligible.length; index++) {
+    throwIfAborted(signal)
+    const doc = eligible[index]
+    try {
+      const { status } = await upload(doc.$id)
+      if (status === 'uploaded') summary.uploaded.push(labelOf(doc))
+      else if (status === 'has_photo') summary.hasPhoto.push(labelOf(doc))
+      else summary.noLink.push(labelOf(doc))
+    } catch (error) {
+      summary.failed.push({ certificateNo: labelOf(doc), message: error instanceof Error ? error.message : 'Upload failed' })
     }
     onProgress?.({ done: index + 1, total: eligible.length })
   }

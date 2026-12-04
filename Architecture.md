@@ -1,6 +1,6 @@
 # Global Lab Architecture Guide
 
-Last reviewed: **2026-11-20**
+Last reviewed: **2026-12-04**
 
 This is the durable engineering contract for Global Lab. Keep it short and
 current. Operational deployment evidence lives in
@@ -70,7 +70,7 @@ Every change must preserve or move the code toward these rules:
     among the latest 50 stored dates (`lib/certificate-date.ts`). A supplied
     date is kept as given. Updates and existing rows are never back-filled.
 17. Admin bulk actions act only on rows the admin selected on the current page
-    and run in the browser through existing protected routes, one row at a
+    and run in the browser through protected routes, one row at a
     time (`lib/admin-bulk.ts`). Bulk Fix QR calls the per-row Fix QR route in
     apply mode with each row's revision, so invariant 15 and revision checks
     still hold per row; rows without a number or image are skipped, rows
@@ -78,6 +78,14 @@ Every change must preserve or move the code toward these rules:
     reported as failed rather than guessed. Download Certificates zips the
     original images of selected rows, ignores rows without an image, and shows
     an explicit "No photo selected" error instead of an empty zip.
+18. `photo_link` is admin-only and never part of a public response. Upload
+    Photos fetches only Google Drive HTTPS hosts (redirects included), bounds and
+    content-verifies the image, requires its QR to equal that row's verification
+    URL, and attaches only while the row has no image (enforced in the update's
+    `WHERE` clause). Nothing fetches links in the background.
+19. CSV import overrides the row with the same certificate number. Blank cells
+    keep stored values, the image is never written, duplicate numbers within one
+    file are rejected, and the admin confirms create/override counts first.
 
 ## Boundary Rules
 
@@ -117,15 +125,8 @@ or add broad ignores to make a check pass.
 - Original files: private Cloudflare R2 bucket `global-lab-certificates`.
 - Migration baseline: 212 `certificates` rows, 212 `certificate_thumbnails`
   rows and 0 duplicate certificate numbers under review.
-- Appwrite migration/export tooling is retired from this repo. Ignored local
-  backups remain outside Git for now.
-
-## Known Operational Follow-Ups
-
-- Tracked migrations lag production: 26 live `certificates` attribute columns
-  are missing from `001_schema_baseline.sql` (observed 2026-11-19). Add them as
-  the next numbered migration before other schema work; see
-  `docs/operational-handover.md` "Schema Drift Follow-Up".
+- Appwrite migration/export tooling is retired from this repo. The ignored local
+  backup folder was deleted on 2026-12-04.
 - Record each new deployed revision in `docs/operational-handover.md`.
 - Run production smoke checks after Hostinger deployment.
 - Keep R2 orphan cleanup disabled until retention policy is explicit.

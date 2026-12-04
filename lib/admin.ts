@@ -120,6 +120,28 @@ export function getImageUrl(document: { $imageUrl?: string; Certificate_photogra
   return document.$imageUrl || ''
 }
 
+// ---- CSV import and photo links ----
+export type ImportResult = {
+  certificateNo: string
+  status: 'create' | 'override' | 'unchanged' | 'failed'
+  message?: string
+}
+
+export async function importCertificateRows(rows: Record<string, unknown>[], apply: boolean) {
+  const { results } = await api<{ results: ImportResult[] }>('/api/admin/certificates/import', {
+    method: 'POST',
+    body: JSON.stringify({ rows, apply }),
+  })
+  return results
+}
+
+export async function uploadPhotoFromLink(docId: string) {
+  return api<{ status: 'uploaded' | 'has_photo' | 'no_link' }>(
+    `/api/admin/certificates/${encodeURIComponent(docId)}/photo-from-link`,
+    { method: 'POST' }
+  )
+}
+
 // ---- Certificate QR repair ----
 export type QrFixRegion = { x: number; y: number; size: number }
 export type QrFixResponse =

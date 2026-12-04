@@ -54,6 +54,7 @@ try {
   }
 
   await assertTables()
+  await assertTrackedColumns()
   await assertSyntheticWorkflow()
   console.log(`isolated mysql: applied ${migrations.length} migration file(s) and passed synthetic schema smoke.`)
 } finally {
@@ -75,6 +76,17 @@ async function assertTables() {
   if (names.join(',') !== 'certificate_thumbnails,certificates,schema_migrations') {
     throw new Error(`isolated mysql: missing expected tables, found ${names.join(',') || 'none'}`)
   }
+}
+
+async function assertTrackedColumns() {
+  const [rows] = await connection.query('SHOW COLUMNS FROM `certificates`')
+  const types = new Map(rows.map((row) => [row.Field, String(row.Type).toLowerCase()]))
+  const expected = { WEIGHT: 'varchar(64)', DIMENSIONS: 'varchar(128)', BATCH_NO: 'varchar(64)', photo_link: 'varchar(2048)' }
+  for (const [name, type] of Object.entries(expected)) {
+    if (types.get(name) !== type) throw new Error(`isolated mysql: certificates.${name} should be ${type}`)
+  }
+  // 37 baseline + attribute + link columns, matching running databases plus photo_link.
+  if (rows.length !== 38) throw new Error(`isolated mysql: expected 38 certificate columns, found ${rows.length}`)
 }
 
 async function assertSyntheticWorkflow() {

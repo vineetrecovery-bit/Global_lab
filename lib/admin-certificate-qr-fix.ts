@@ -106,7 +106,7 @@ function toDataUrl(png: Buffer) {
   return `data:image/png;base64,${png.toString('base64')}`
 }
 
-async function thumbnailDataUrl(image: Buffer) {
+export async function thumbnailDataUrl(image: Buffer) {
   const { data, info } = await sharp(image)
     .rotate()
     .resize(120, 120, { fit: 'inside', withoutEnlargement: true })

@@ -94,6 +94,18 @@ export async function fixCertificateQr(input: {
   }
 }
 
+/** Returns the text of the image's single QR code, or null when none can be read. */
+export async function readCertificateQr(image: Buffer): Promise<string | null> {
+  await detectFormat(image)
+  const source = await decodeRaw(image)
+  try {
+    return decodeQr(source, locateQr(grayOf(source)))
+  } catch (error) {
+    if (error instanceof QrLocateError) return null
+    throw error
+  }
+}
+
 async function detectFormat(image: Buffer): Promise<'jpeg' | 'png' | 'webp'> {
   let metadata: Metadata
   try {

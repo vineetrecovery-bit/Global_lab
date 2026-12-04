@@ -20,4 +20,4 @@ Current live docs:
   and smoke checks in [`operational-handover.md`](operational-handover.md).
 
 Historical audit and migration planning files were removed after the migration
-and architecture-audit work completed. Ignored local backups remain outside Git.
+and architecture-audit work completed. The ignored local backup folder was deleted on 2026-12-04.

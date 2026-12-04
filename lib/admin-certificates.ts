@@ -147,7 +147,7 @@ export async function getAdminAttributes(): Promise<AdminAttribute[]> {
 
 const KNOWN_VALUES_ROW_LIMIT = 5000
 const KNOWN_VALUES_MAX_LENGTH = 200
-const KNOWN_VALUES_EXCLUDED = new Set(['Certificate_photograph'])
+const KNOWN_VALUES_EXCLUDED = new Set(['Certificate_photograph', 'photo_link'])
 
 // Existing values per column. The OCR field extractor learns vocabulary, value
 // formats and casing from these, so extraction adapts to the live schema.
@@ -219,7 +219,11 @@ export async function createAdminCertificate(input: Record<string, unknown>) {
   }
 }
 
-export async function updateAdminCertificate(id: number, input: Record<string, unknown>) {
+export async function updateAdminCertificate(
+  id: number,
+  input: Record<string, unknown>,
+  options: { onlyIfNoImage?: boolean } = {}
+) {
   assertPlainInput(input)
   const connection = await getMysqlPool().getConnection()
   await connection.beginTransaction()
@@ -247,14 +251,19 @@ export async function updateAdminCertificate(id: number, input: Record<string, u
     const keys = Object.keys(data)
     if (keys.length > 0) {
       const setClause = keys.map((key) => `${qid(key)} = :${key}`).join(', ')
-      const whereClause = expectedRevision
-        ? 'WHERE `id` = :id AND `updated_at` = :expectedRevision'
-        : 'WHERE `id` = :id'
+      const whereClause = [
+        'WHERE `id` = :id',
+        expectedRevision ? 'AND `updated_at` = :expectedRevision' : '',
+        options.onlyIfNoImage ? 'AND `r2_object_key` IS NULL' : '',
+      ].filter(Boolean).join(' ')
       const [result] = await connection.execute<ResultSetHeader>(
         `UPDATE \`certificates\` SET ${setClause} ${whereClause}`,
         { ...data, id, expectedRevision }
       )
       if (result.affectedRows === 0) {
+        if (options.onlyIfNoImage) {
+          throw new AdminCertificateRevisionConflictError('This card already has a photo or was removed')
+        }
         await assertUpdateTargetStillCurrent(connection, id, expectedRevision)
       }
     }

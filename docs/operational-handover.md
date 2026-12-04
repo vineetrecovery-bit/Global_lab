@@ -298,12 +298,14 @@ be committed.
 
 ## Schema Drift Follow-Up
 
-Observed 2026-11-19: production `certificates` has 30 editable columns (for
-example `TYPE`, `WEIGHT`, `MUKHI`, `GEM_VARIETY`, `HARDNESS`, `BATCH_NO`),
-while `migrations/001_schema_baseline.sql` defines only `CERTIFICATE_NO`,
-`Certificate_photograph`, `PRODUCT_NAME` and `CATEGORY` besides internal
-columns. A database built only from tracked migrations would lack the columns
-used by the public allowlist and the OCR extractor. Capture the live columns
-in the next numbered migration (retry-safe `ADD COLUMN IF NOT EXISTS`-style
-DDL, reviewed against production and tested on an isolated database) before any
-other schema work. Not started; requires explicit approval.
+Addressed in the repo on 2026-12-04, not yet deployed:
+`002_add_certificate_attribute_columns.sql` records the 26 untracked attribute
+columns and `003_add_photo_link.sql` adds `photo_link`. Both add only absent
+columns. Tested on a disposable MySQL 26.7 database (empty, partly populated and
+rerun), not on the production database engine. Column types came from the local
+development database, not from production.
+
+Before deploying: create a manual Hostinger database backup. After deploying:
+confirm both migrations in the build log, verify one certificate publicly, then
+import the link CSV and run Upload Photos. Rollback keeps both migration files
+and columns; CSV overrides are only recoverable from the backup or an Export All.

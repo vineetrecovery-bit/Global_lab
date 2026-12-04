@@ -9,7 +9,9 @@ import * as admin from '@/lib/admin'
 import {
   buildCertificateImagesZip,
   bulkFixCertificateQrs,
+  bulkUploadPhotos,
   certificatesZipFileName,
+  type BulkPhotoSummary,
   type BulkProgress,
   type BulkQrFixSummary,
   type CertificateZipResult,
@@ -22,7 +24,11 @@ import {
 } from '@/lib/admin-export'
 import { CertificateQrAction, CertificateQrCell } from '@/components/certificate-qr-dialog'
 import { CertificateQrFixAction } from '@/components/certificate-qr-fix-dialog'
-import { csvRowToDocument, getCsvMapping as mapCsvHeaders } from '@/lib/csv-import'
+import {
+  csvRowToDocument,
+  findDuplicateCertificateNumbers,
+  getCsvMapping as mapCsvHeaders,
+} from '@/lib/csv-import'
 import { parseCSV, type ParsedCSV } from '@/lib/csv'
 import { recognizeCertificateText } from '@/lib/certificate-ocr'
 import {
@@ -228,7 +234,9 @@ function RowsTab() {
   const [csvData, setCsvData] = useState<ParsedCSV | null>(null)
   const [csvFileName, setCsvFileName] = useState('')
   const [csvImporting, setCsvImporting] = useState(false)
-  const [csvProgress, setCsvProgress] = useState({ done: 0, failed: 0, total: 0 })
+  const [csvProgress, setCsvProgress] = useState(EMPTY_IMPORT_COUNTS)
+  const [csvPreview, setCsvPreview] = useState<admin.ImportResult[] | null>(null)
+  const csvPreviewRunRef = useRef(0)
   const [csvRowErrors, setCsvRowErrors] = useState<string[]>([])
   const [csvDone, setCsvDone] = useState(false)
   const csvInputRef = useRef<HTMLInputElement>(null)
@@ -254,6 +262,7 @@ function RowsTab() {
     | null
     | { kind: 'fix-qr'; running: boolean; progress: BulkProgress | null; result?: BulkQrFixSummary; error?: string }
     | { kind: 'download'; running: boolean; progress: BulkProgress | null; result?: CertificateZipResult; error?: string }
+    | { kind: 'photos'; running: boolean; progress: BulkProgress | null; result?: BulkPhotoSummary; error?: string }
   >(null)
   const bulkAbortRef = useRef<AbortController | null>(null)
 
@@ -332,18 +341,45 @@ function RowsTab() {
       if (parsed.rows.length > 500) {
         parsed.errors.push({ row: 0, message: 'CSV import is limited to 500 rows at a time' })
       }
+      for (const certificateNo of findDuplicateCertificateNumbers(parsed.headers, parsed.rows)) {
+        parsed.errors.push({ row: 0, message: `${certificateNo} appears more than once` })
+      }
       setCsvData(parsed)
       setCsvModal(true)
       setCsvDone(false)
       setCsvRowErrors([])
-      setCsvProgress({ done: 0, failed: 0, total: 0 })
+      setCsvProgress(EMPTY_IMPORT_COUNTS)
+      setCsvPreview(null)
+      if (parsed.errors.length === 0 && parsed.rows.length > 0) previewCsv(parsed)
     }
     reader.readAsText(file)
     if (csvInputRef.current) csvInputRef.current.value = ''
   }
 
+  const csvDocuments = (parsed: ParsedCSV) => {
+    const columnKeys = columns.map((c) => c.key)
+    return parsed.rows.map((row) => csvRowToDocument(parsed.headers, row, columnKeys))
+  }
+
+  // Asks the server what each row would do, without writing anything.
+  const previewCsv = async (parsed: ParsedCSV) => {
+    const run = ++csvPreviewRunRef.current
+    try {
+      const results = await admin.importCertificateRows(csvDocuments(parsed), false)
+      if (run !== csvPreviewRunRef.current) return
+      setCsvPreview(results)
+      setCsvRowErrors(
+        results.flatMap((result, index) => (result.status === 'failed' ? [`Row ${index + 2}: ${result.message}`] : []))
+      )
+    } catch (err) {
+      if (run === csvPreviewRunRef.current) {
+        setCsvRowErrors([err instanceof Error ? err.message : 'Could not check the CSV'])
+      }
+    }
+  }
+
   const handleCsvImport = async () => {
-    if (!csvData) return
+    if (!csvData || !csvPreview) return
     if (csvData.errors.length > 0) {
       alert('Fix the CSV errors before importing.')
       return
@@ -352,26 +388,24 @@ function RowsTab() {
     setCsvImporting(true)
     setCsvDone(false)
     setCsvRowErrors([])
-    const columnKeys = columns.map((c) => c.key)
-    const total = csvData.rows.length
-    let done = 0
-    let failed = 0
-    setCsvProgress({ done: 0, failed: 0, total })
+    const documents = csvDocuments(csvData)
+    const counts = { ...EMPTY_IMPORT_COUNTS, total: documents.length }
+    setCsvProgress({ ...counts })
 
-    for (let rowIndex = 0; rowIndex < csvData.rows.length; rowIndex++) {
+    for (let rowIndex = 0; rowIndex < documents.length; rowIndex++) {
       if (csvStopRef.current) break
-      const row = csvData.rows[rowIndex]
-      const doc = csvRowToDocument(csvData.headers, row, columnKeys)
+      let message = 'Import failed'
+      let status: admin.ImportResult['status'] = 'failed'
       try {
-        await admin.createDocument(doc)
-        done++
+        const [result] = await admin.importCertificateRows([documents[rowIndex]], true)
+        status = result.status
+        message = result.message || message
       } catch (err) {
-        failed++
-        const rowNumber = rowIndex + 2
-        const message = err instanceof Error ? err.message : 'Import failed'
-        setCsvRowErrors((prev) => [...prev, `Row ${rowNumber}: ${message}`])
+        message = err instanceof Error ? err.message : message
       }
-      setCsvProgress({ done, failed, total })
+      counts[status]++
+      if (status === 'failed') setCsvRowErrors((prev) => [...prev, `Row ${rowIndex + 2}: ${message}`])
+      setCsvProgress({ ...counts })
     }
 
     setCsvImporting(false)
@@ -531,6 +565,28 @@ function RowsTab() {
     }
   }
 
+  const handleBulkPhotos = async () => {
+    const controller = new AbortController()
+    bulkAbortRef.current = controller
+    setBulk({ kind: 'photos', running: true, progress: null })
+    try {
+      const result = await bulkUploadPhotos(selectedDocs, admin.uploadPhotoFromLink, {
+        signal: controller.signal,
+        onProgress: (progress) => setBulk((prev) => (prev ? { ...prev, progress } : prev)),
+      })
+      setBulk({ kind: 'photos', running: false, progress: null, result })
+    } catch (err) {
+      setBulk(
+        err instanceof DOMException && err.name === 'AbortError'
+          ? null
+          : { kind: 'photos', running: false, progress: null, error: err instanceof Error ? err.message : 'Upload failed' }
+      )
+    } finally {
+      bulkAbortRef.current = null
+      fetchData(page, search)
+    }
+  }
+
   const closeBulkModal = () => {
     if (bulk?.running) {
       bulkAbortRef.current?.abort()
@@ -589,6 +645,14 @@ function RowsTab() {
             className="flex items-center gap-2 rounded-md border border-border px-4 py-2.5 text-xs text-muted-foreground transition-all hover:border-gold/50 hover:text-foreground disabled:opacity-50"
           >
             <Download className="h-4 w-4" /> Download Certificates (zip)
+          </button>
+          <button
+            type="button"
+            onClick={handleBulkPhotos}
+            disabled={bulk?.running}
+            className="flex items-center gap-2 rounded-md border border-border px-4 py-2.5 text-xs text-muted-foreground transition-all hover:border-gold/50 hover:text-foreground disabled:opacity-50"
+          >
+            <Upload className="h-4 w-4" /> Upload Photos
           </button>
         </div>
         ) : (
@@ -833,10 +897,10 @@ function RowsTab() {
                   </div>
                 ))}
               </div>
-              {csvData.headers.some((h) =>
-                columns.some((c) => c.key.toLowerCase() === h.toLowerCase().trim() && c.key === 'Certificate_photograph')
-              ) && (
-                <p className="mt-3 text-xs text-yellow-500">⚠ Certificate_photograph found — images must be uploaded separately per row.</p>
+              {getCsvMapping().some((m) => m.db === 'photo_link') && (
+                <p className="mt-3 text-xs text-yellow-500">
+                  Links are saved only. To attach photos, select the rows afterwards and click Upload Photos.
+                </p>
               )}
             </div>
 
@@ -844,36 +908,59 @@ function RowsTab() {
               <div className="mt-6">
                 <div className="flex items-center justify-between text-xs text-muted-foreground mb-2">
                   <span>Importing...</span>
-                  <span>{csvProgress.done + csvProgress.failed} / {csvProgress.total}</span>
+                  <span>{importedCount(csvProgress)} / {csvProgress.total}</span>
                 </div>
                 <div className="h-2 overflow-hidden rounded-full bg-secondary">
                   <div
                     className="h-full rounded-full bg-gold transition-all duration-300"
-                    style={{ width: `${((csvProgress.done + csvProgress.failed) / csvProgress.total) * 100}%` }}
+                    style={{ width: `${(importedCount(csvProgress) / csvProgress.total) * 100}%` }}
                   />
                 </div>
+              </div>
+            )}
+
+            {!csvDone && !csvImporting && csvData.errors.length === 0 && (
+              <div className="mt-6 rounded-md border border-border bg-secondary/50 p-4 text-xs">
+                {csvPreview ? (
+                  <>
+                    <p className="text-foreground">New cards to create: {countStatus(csvPreview, 'create')}</p>
+                    <p className="text-foreground">Existing cards to override: {countStatus(csvPreview, 'override')}</p>
+                    <p className="text-muted-foreground">Unchanged: {countStatus(csvPreview, 'unchanged')}</p>
+                    {countStatus(csvPreview, 'failed') > 0 && (
+                      <p className="text-destructive">Cannot be imported: {countStatus(csvPreview, 'failed')}</p>
+                    )}
+                    <p className="mt-2 text-muted-foreground">
+                      Blank cells keep saved values. Photos are never replaced. Overrides cannot be undone.
+                    </p>
+                  </>
+                ) : (
+                  csvRowErrors.length === 0 && <p className="text-muted-foreground">Checking rows...</p>
+                )}
               </div>
             )}
 
             {csvDone && (
               <div className="mt-6 rounded-md border border-border bg-secondary/50 p-4">
                 <p className="text-sm font-medium text-foreground">
-                  {csvProgress.done + csvProgress.failed < csvProgress.total ? 'Import Stopped' : 'Import Complete'}
+                  {importedCount(csvProgress) < csvProgress.total ? 'Import Stopped' : 'Import Complete'}
                 </p>
-                <div className="mt-2 flex gap-6 text-xs">
-                  <span className="text-green-500">✓ {csvProgress.done} imported</span>
-                  {csvProgress.failed > 0 && (
-                    <span className="text-destructive">✗ {csvProgress.failed} failed</span>
-                  )}
+                <div className="mt-2 flex flex-wrap gap-x-6 gap-y-1 text-xs">
+                  <span className="text-green-500">Created {csvProgress.create}</span>
+                  <span className="text-green-500">Overridden {csvProgress.override}</span>
+                  <span className="text-muted-foreground">Unchanged {csvProgress.unchanged}</span>
+                  <span className={csvProgress.failed > 0 ? 'text-destructive' : 'text-muted-foreground'}>
+                    Failed {csvProgress.failed}
+                  </span>
                 </div>
-                {csvRowErrors.length > 0 && (
-                  <ul className="mt-3 max-h-28 space-y-1 overflow-y-auto text-xs text-destructive">
-                    {csvRowErrors.slice(0, 20).map((error) => (
-                      <li key={error}>{error}</li>
-                    ))}
-                  </ul>
-                )}
               </div>
+            )}
+
+            {csvRowErrors.length > 0 && (
+              <ul className="mt-3 max-h-28 space-y-1 overflow-y-auto text-xs text-destructive">
+                {csvRowErrors.slice(0, 20).map((error) => (
+                  <li key={error}>{error}</li>
+                ))}
+              </ul>
             )}
 
             <div className="mt-6 flex gap-3">
@@ -886,11 +973,16 @@ function RowsTab() {
               {!csvDone && (
                 <button
                   onClick={handleCsvImport}
-                  disabled={csvImporting || csvData.errors.length > 0}
+                  disabled={
+                    csvImporting ||
+                    csvData.errors.length > 0 ||
+                    !csvPreview ||
+                    countStatus(csvPreview, 'create') + countStatus(csvPreview, 'override') === 0
+                  }
                   className="flex flex-1 items-center justify-center gap-2 rounded-md bg-gold px-4 py-3 text-xs font-medium text-gold-foreground transition-all hover:brightness-110 disabled:opacity-50"
                 >
                   {csvImporting ? <Loader2 className="h-4 w-4 animate-spin" /> : <Upload className="h-4 w-4" />}
-                  {csvImporting ? 'Importing...' : 'Import'}
+                  {csvImporting ? 'Importing...' : importLabel(csvPreview)}
                 </button>
               )}
             </div>
@@ -962,12 +1054,14 @@ function RowsTab() {
             </button>
 
             <h3 id="bulk-title" className="font-heading text-lg font-semibold">
-              {bulk.kind === 'fix-qr' ? 'Bulk Fix QR' : 'Download Certificates'}
+              {bulk.kind === 'fix-qr' ? 'Bulk Fix QR' : bulk.kind === 'photos' ? 'Upload Photos' : 'Download Certificates'}
             </h3>
             <p className="mt-1 text-xs text-muted-foreground">
               {bulk.kind === 'fix-qr'
                 ? 'Fixes the QR on every selected certificate image that needs it. Rows already correct or without an image are ignored.'
-                : 'Original certificate images of the selected rows in a single zip. Rows without an image are ignored.'}
+                : bulk.kind === 'photos'
+                  ? 'Attaches the photo behind each selected row’s link. Existing photos are never replaced.'
+                  : 'Original certificate images of the selected rows in a single zip. Rows without an image are ignored.'}
             </p>
 
             {bulk.running && (
@@ -975,7 +1069,7 @@ function RowsTab() {
                 <div className="mb-2 flex items-center gap-2 text-xs text-muted-foreground">
                   <Loader2 className="h-3.5 w-3.5 animate-spin" />
                   {bulk.progress
-                    ? `${bulk.kind === 'fix-qr' ? 'Fixing' : 'Downloading'} ${bulk.progress.done} / ${bulk.progress.total}`
+                    ? `${bulk.kind === 'fix-qr' ? 'Fixing' : bulk.kind === 'photos' ? 'Uploading' : 'Downloading'} ${bulk.progress.done} / ${bulk.progress.total}`
                     : 'Starting...'}
                 </div>
                 <div className="h-2 overflow-hidden rounded-full bg-secondary">
@@ -1015,6 +1109,27 @@ function RowsTab() {
                     </ul>
                     <p className="mt-2 text-muted-foreground">Use Fix QR on a failed row to select the QR region manually.</p>
                   </>
+                )}
+              </div>
+            )}
+
+            {bulk.kind === 'photos' && bulk.result && (
+              <div className="mt-6 rounded-md border border-border bg-secondary/50 p-4 text-xs">
+                <p className="text-sm font-medium text-foreground">Upload Photos Complete</p>
+                <div className="mt-2 flex flex-wrap gap-x-6 gap-y-1">
+                  <span className="text-green-500">Uploaded {bulk.result.uploaded.length}</span>
+                  <span className="text-muted-foreground">Skipped (already has photo) {bulk.result.hasPhoto.length}</span>
+                  <span className="text-muted-foreground">Skipped (no link) {bulk.result.noLink.length}</span>
+                  <span className={bulk.result.failed.length > 0 ? 'text-destructive' : 'text-muted-foreground'}>
+                    Failed {bulk.result.failed.length}
+                  </span>
+                </div>
+                {bulk.result.failed.length > 0 && (
+                  <ul className="mt-3 max-h-28 space-y-1 overflow-y-auto text-destructive">
+                    {bulk.result.failed.map((f, i) => (
+                      <li key={`${f.certificateNo}-${i}`}>{f.certificateNo}: {f.message}</li>
+                    ))}
+                  </ul>
                 )}
               </div>
             )}
@@ -1066,7 +1181,32 @@ function RowsTab() {
   )
 }
 
+const EMPTY_IMPORT_COUNTS = { create: 0, override: 0, unchanged: 0, failed: 0, total: 0 }
+
+function importedCount(counts: typeof EMPTY_IMPORT_COUNTS) {
+  return counts.create + counts.override + counts.unchanged + counts.failed
+}
+
+function countStatus(results: admin.ImportResult[], status: admin.ImportResult['status']) {
+  return results.filter((result) => result.status === status).length
+}
+
+function importLabel(preview: admin.ImportResult[] | null) {
+  if (!preview) return 'Import'
+  const create = countStatus(preview, 'create')
+  const override = countStatus(preview, 'override')
+  if (override === 0) return create > 0 ? `Create ${create} card(s)` : 'Nothing to import'
+  return create > 0 ? `Create ${create}, override ${override}` : `Override ${override} card(s)`
+}
+
 function renderCell(key: string, value: any, doc: any) {
+  if (key === 'photo_link' && /^https?:\/\//i.test(String(value ?? ''))) {
+    return (
+      <a href={String(value)} target="_blank" rel="noopener noreferrer" className="text-gold underline">
+        Open link
+      </a>
+    )
+  }
   if (key === 'Certificate_photograph' && value) {
     if (doc.$thumbnailUrl) {
       return <img src={doc.$thumbnailUrl} alt="Certificate" className="h-10 w-10 rounded border border-border object-cover" />
