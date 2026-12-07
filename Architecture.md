@@ -1,6 +1,6 @@
 # Global Lab Architecture Guide
 
-Last reviewed: **2026-12-04**
+Last reviewed: **2026-12-07**
 
 This is the durable engineering contract for Global Lab. Keep it short and
 current. Operational deployment evidence lives in
@@ -78,6 +78,11 @@ Every change must preserve or move the code toward these rules:
     reported as failed rather than guessed. Download Certificates zips the
     original images of selected rows, ignores rows without an image, and shows
     an explicit "No photo selected" error instead of an empty zip.
+    Remove Photos asks for confirmation, then sends the per-row update with
+    `__removeImage` and the row's revision, so a row changed since the page
+    loaded fails instead of losing a newer photo. It clears the image key and
+    thumbnail only; row data, `photo_link` and the R2 original are kept. Rows
+    without a photo are skipped.
 18. `photo_link` is admin-only and never part of a public response. Upload
     Photos fetches only Google Drive HTTPS hosts (redirects included), bounds and
     content-verifies the image, requires its QR to equal that row's verification

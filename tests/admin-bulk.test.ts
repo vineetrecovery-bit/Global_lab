@@ -3,6 +3,7 @@ import { unzipSync } from 'fflate'
 import {
   buildCertificateImagesZip,
   bulkFixCertificateQrs,
+  bulkRemovePhotos,
   certificateImageFileName,
   NoCertificateImagesError,
   type BulkDocument,
@@ -101,5 +102,36 @@ describe('certificateImageFileName', () => {
     expect(certificateImageFileName('A/1', 'image/jpeg', '1', used)).toBe('certificate-A-1.jpg')
     expect(certificateImageFileName('a 1', 'image/jpeg', '2', used)).toBe('certificate-a-1-2.jpg')
     expect(certificateImageFileName('B', 'application/pdf', '3', used)).toBe('certificate-B.pdf')
+  })
+})
+
+describe('bulkRemovePhotos', () => {
+  it('removes only rows with a photo, passes revisions and keeps going after a failure', async () => {
+    const calls: { id: string; revision?: string }[] = []
+    const summary = await bulkRemovePhotos(
+      [withImage('1', 'TEST-1'), withoutImage('2', 'TEST-2'), withImage('3', 'TEST-3'), withImage('4', 'TEST-4')],
+      async (id, { expectedRevision }) => {
+        calls.push({ id, revision: expectedRevision })
+        if (id === '3') throw new Error('This row was changed by someone else')
+      }
+    )
+    expect(calls).toEqual([
+      { id: '1', revision: 'rev-1' },
+      { id: '3', revision: 'rev-3' },
+      { id: '4', revision: 'rev-4' },
+    ])
+    expect(summary).toEqual({
+      removed: ['TEST-1', 'TEST-4'],
+      noPhoto: ['TEST-2'],
+      failed: [{ certificateNo: 'TEST-3', message: 'This row was changed by someone else' }],
+    })
+  })
+
+  it('stops when aborted', async () => {
+    const controller = new AbortController()
+    controller.abort()
+    await expect(
+      bulkRemovePhotos([withImage('1', 'TEST-1')], async () => undefined, { signal: controller.signal })
+    ).rejects.toThrow('Aborted')
   })
 })

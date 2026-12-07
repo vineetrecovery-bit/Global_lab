@@ -85,6 +85,14 @@ export async function updateDocument(docId: string, data: Record<string, unknown
   return document
 }
 
+// Detaches the row's photo (image key and thumbnail); the R2 original is kept.
+export async function removeDocumentPhoto(docId: string, { expectedRevision }: { expectedRevision?: string } = {}) {
+  return updateDocument(docId, {
+    __removeImage: true,
+    ...(expectedRevision ? { __expectedRevision: expectedRevision } : {}),
+  })
+}
+
 export async function deleteDocument(docId: string) {
   return api<{ ok: boolean }>(`/api/admin/certificates/${encodeURIComponent(docId)}`, {
     method: 'DELETE',

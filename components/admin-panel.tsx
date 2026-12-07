@@ -9,11 +9,13 @@ import * as admin from '@/lib/admin'
 import {
   buildCertificateImagesZip,
   bulkFixCertificateQrs,
+  bulkRemovePhotos,
   bulkUploadPhotos,
   certificatesZipFileName,
   type BulkPhotoSummary,
   type BulkProgress,
   type BulkQrFixSummary,
+  type BulkRemovePhotoSummary,
   type CertificateZipResult,
 } from '@/lib/admin-bulk'
 import {
@@ -263,6 +265,7 @@ function RowsTab() {
     | { kind: 'fix-qr'; running: boolean; progress: BulkProgress | null; result?: BulkQrFixSummary; error?: string }
     | { kind: 'download'; running: boolean; progress: BulkProgress | null; result?: CertificateZipResult; error?: string }
     | { kind: 'photos'; running: boolean; progress: BulkProgress | null; result?: BulkPhotoSummary; error?: string }
+    | { kind: 'remove-photos'; running: boolean; progress: BulkProgress | null; result?: BulkRemovePhotoSummary; error?: string }
   >(null)
   const bulkAbortRef = useRef<AbortController | null>(null)
 
@@ -587,6 +590,34 @@ function RowsTab() {
     }
   }
 
+  const handleBulkRemovePhotos = async () => {
+    const withPhoto = selectedDocs.filter((doc) => doc.$imageUrl).length
+    if (withPhoto === 0) {
+      setBulk({ kind: 'remove-photos', running: false, progress: null, error: 'No photo selected. None of the selected rows has a photo.' })
+      return
+    }
+    if (!confirm(`Remove the photo from ${withPhoto} selected row${withPhoto === 1 ? '' : 's'}?`)) return
+    const controller = new AbortController()
+    bulkAbortRef.current = controller
+    setBulk({ kind: 'remove-photos', running: true, progress: null })
+    try {
+      const result = await bulkRemovePhotos(selectedDocs, admin.removeDocumentPhoto, {
+        signal: controller.signal,
+        onProgress: (progress) => setBulk((prev) => (prev ? { ...prev, progress } : prev)),
+      })
+      setBulk({ kind: 'remove-photos', running: false, progress: null, result })
+    } catch (err) {
+      setBulk(
+        err instanceof DOMException && err.name === 'AbortError'
+          ? null
+          : { kind: 'remove-photos', running: false, progress: null, error: err instanceof Error ? err.message : 'Remove failed' }
+      )
+    } finally {
+      bulkAbortRef.current = null
+      fetchData(page, search)
+    }
+  }
+
   const closeBulkModal = () => {
     if (bulk?.running) {
       bulkAbortRef.current?.abort()
@@ -653,6 +684,14 @@ function RowsTab() {
             className="flex items-center gap-2 rounded-md border border-border px-4 py-2.5 text-xs text-muted-foreground transition-all hover:border-gold/50 hover:text-foreground disabled:opacity-50"
           >
             <Upload className="h-4 w-4" /> Upload Photos
+          </button>
+          <button
+            type="button"
+            onClick={handleBulkRemovePhotos}
+            disabled={bulk?.running}
+            className="flex items-center gap-2 rounded-md border border-destructive/40 px-4 py-2.5 text-xs text-destructive transition-all hover:bg-destructive/10 disabled:opacity-50"
+          >
+            <Trash2 className="h-4 w-4" /> Remove Photos
           </button>
         </div>
         ) : (
@@ -1054,14 +1093,22 @@ function RowsTab() {
             </button>
 
             <h3 id="bulk-title" className="font-heading text-lg font-semibold">
-              {bulk.kind === 'fix-qr' ? 'Bulk Fix QR' : bulk.kind === 'photos' ? 'Upload Photos' : 'Download Certificates'}
+              {bulk.kind === 'fix-qr'
+                ? 'Bulk Fix QR'
+                : bulk.kind === 'photos'
+                  ? 'Upload Photos'
+                  : bulk.kind === 'remove-photos'
+                    ? 'Remove Photos'
+                    : 'Download Certificates'}
             </h3>
             <p className="mt-1 text-xs text-muted-foreground">
               {bulk.kind === 'fix-qr'
                 ? 'Fixes the QR on every selected certificate image that needs it. Rows already correct or without an image are ignored.'
                 : bulk.kind === 'photos'
                   ? 'Attaches the photo behind each selected row’s link. Existing photos are never replaced.'
-                  : 'Original certificate images of the selected rows in a single zip. Rows without an image are ignored.'}
+                  : bulk.kind === 'remove-photos'
+                    ? 'Removes the photo from every selected row that has one. Row data and photo links are kept.'
+                    : 'Original certificate images of the selected rows in a single zip. Rows without an image are ignored.'}
             </p>
 
             {bulk.running && (
@@ -1069,7 +1116,7 @@ function RowsTab() {
                 <div className="mb-2 flex items-center gap-2 text-xs text-muted-foreground">
                   <Loader2 className="h-3.5 w-3.5 animate-spin" />
                   {bulk.progress
-                    ? `${bulk.kind === 'fix-qr' ? 'Fixing' : bulk.kind === 'photos' ? 'Uploading' : 'Downloading'} ${bulk.progress.done} / ${bulk.progress.total}`
+                    ? `${bulk.kind === 'fix-qr' ? 'Fixing' : bulk.kind === 'photos' ? 'Uploading' : bulk.kind === 'remove-photos' ? 'Removing' : 'Downloading'} ${bulk.progress.done} / ${bulk.progress.total}`
                     : 'Starting...'}
                 </div>
                 <div className="h-2 overflow-hidden rounded-full bg-secondary">
@@ -1120,6 +1167,26 @@ function RowsTab() {
                   <span className="text-green-500">Uploaded {bulk.result.uploaded.length}</span>
                   <span className="text-muted-foreground">Skipped (already has photo) {bulk.result.hasPhoto.length}</span>
                   <span className="text-muted-foreground">Skipped (no link) {bulk.result.noLink.length}</span>
+                  <span className={bulk.result.failed.length > 0 ? 'text-destructive' : 'text-muted-foreground'}>
+                    Failed {bulk.result.failed.length}
+                  </span>
+                </div>
+                {bulk.result.failed.length > 0 && (
+                  <ul className="mt-3 max-h-28 space-y-1 overflow-y-auto text-destructive">
+                    {bulk.result.failed.map((f, i) => (
+                      <li key={`${f.certificateNo}-${i}`}>{f.certificateNo}: {f.message}</li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            )}
+
+            {bulk.kind === 'remove-photos' && bulk.result && (
+              <div className="mt-6 rounded-md border border-border bg-secondary/50 p-4 text-xs">
+                <p className="text-sm font-medium text-foreground">Remove Photos Complete</p>
+                <div className="mt-2 flex flex-wrap gap-x-6 gap-y-1">
+                  <span className="text-green-500">Removed {bulk.result.removed.length}</span>
+                  <span className="text-muted-foreground">Skipped (no photo) {bulk.result.noPhoto.length}</span>
                   <span className={bulk.result.failed.length > 0 ? 'text-destructive' : 'text-muted-foreground'}>
                     Failed {bulk.result.failed.length}
                   </span>

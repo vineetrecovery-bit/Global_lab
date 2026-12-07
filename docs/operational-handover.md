@@ -261,6 +261,16 @@ be committed.
   checks were not run from this session; Hostinger build/runtime logs were not
   inspected.
 
+## Bulk Remove Photos Deployment Notes
+
+- 2026-12-07: adds a Remove Photos bulk action. Browser-only change
+  (`components/admin-panel.tsx`, `lib/admin-bulk.ts`, `lib/admin.ts`) that reuses
+  the existing per-row PATCH with `__removeImage`; no new route, schema change
+  or migration.
+- Rollback: the R2 originals stay in the bucket, so a wrongly removed photo is
+  restored by re-attaching its previous `r2_object_key` (or by re-running Upload
+  Photos when the row has a `photo_link`).
+
 ## Certificate OCR Deployment Notes
 
 - Adds `tesseract.js` (browser-only). OCR runs in the admin's browser; on first

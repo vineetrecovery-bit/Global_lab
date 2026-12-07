@@ -115,6 +115,46 @@ export async function bulkUploadPhotos(
   return summary
 }
 
+// ---- Remove photos ----
+
+export type BulkRemovePhotoRequest = (docId: string, options: { expectedRevision?: string }) => Promise<unknown>
+
+export type BulkRemovePhotoSummary = {
+  removed: string[]
+  noPhoto: string[]
+  failed: { certificateNo: string; message: string }[]
+}
+
+// Detaches the photo from every selected row that has one. Each request carries the
+// row's revision, so a row changed since the page loaded fails instead of losing a newer photo.
+export async function bulkRemovePhotos(
+  documents: BulkDocument[],
+  remove: BulkRemovePhotoRequest,
+  { signal, onProgress }: BulkOptions = {}
+): Promise<BulkRemovePhotoSummary> {
+  const summary: BulkRemovePhotoSummary = { removed: [], noPhoto: [], failed: [] }
+  const labelOf = (doc: BulkDocument) => certificateNoOf(doc) || `row ${doc.$id}`
+  const eligible = documents.filter((doc) => {
+    if (doc.$imageUrl) return true
+    summary.noPhoto.push(labelOf(doc))
+    return false
+  })
+
+  onProgress?.({ done: 0, total: eligible.length })
+  for (let index = 0; index < eligible.length; index++) {
+    throwIfAborted(signal)
+    const doc = eligible[index]
+    try {
+      await remove(doc.$id, { expectedRevision: doc.$revision })
+      summary.removed.push(labelOf(doc))
+    } catch (error) {
+      summary.failed.push({ certificateNo: labelOf(doc), message: error instanceof Error ? error.message : 'Remove failed' })
+    }
+    onProgress?.({ done: index + 1, total: eligible.length })
+  }
+  return summary
+}
+
 // ---- Download certificates as zip ----
 
 export class NoCertificateImagesError extends Error {
